@@ -1,83 +1,8 @@
 version: '3.8'
 
-services:
-  zeebe:
-    image: camunda/zeebe:8.3
-    container_name: camunda-zeebe
-    environment:
-      - ZEEBE_LOG_LEVEL=info
-      - ZEEBE_BROKER_EXPORTERS_ELASTICSEARCH_CLASSNAME=io.camunda.zeebe.exporter.ElasticsearchExporter
-      - ZEEBE_BROKER_EXPORTERS_ELASTICSEARCH_ARGS_URL=http://elasticsearch:9200
-      - ZEEBE_BROKER_EXPORTERS_ELASTICSEARCH_ARGS_BULK_SIZE=1
-    ports:
-      - "26500:26500"  # gRPC API
-      - "9600:9600"    # Monitoring
-    volumes:
-      - zeebe-data:/usr/local/zeebe/data
-    networks:
-      - camunda-network
-    depends_on:
-      - elasticsearch
-    restart: unless-stopped
-
-  operate:
-    image: camunda/operate:8.3
-    container_name: camunda-operate
-    environment:
-      - CAMUNDA_OPERATE_ZEEBE_GATEWAYADDRESS=zeebe:26500
-      - CAMUNDA_OPERATE_ELASTICSEARCH_URL=http://elasticsearch:9200
-      - CAMUNDA_OPERATE_ZEEBEELASTICSEARCH_URL=http://elasticsearch:9200
-    ports:
-      - "8081:8080"
-    networks:
-      - camunda-network
-    depends_on:
-      - zeebe
-      - elasticsearch
-    restart: unless-stopped
-
-  tasklist:
-    image: camunda/tasklist:8.3
-    container_name: camunda-tasklist
-    environment:
-      - CAMUNDA_TASKLIST_ZEEBE_GATEWAYADDRESS=zeebe:26500
-      - CAMUNDA_TASKLIST_ELASTICSEARCH_URL=http://elasticsearch:9200
-      - CAMUNDA_TASKLIST_ZEEBEELASTICSEARCH_URL=http://elasticsearch:9200
-    ports:
-      - "8082:8080"
-    networks:
-      - camunda-network
-    depends_on:
-      - zeebe
-      - elasticsearch
-    restart: unless-stopped
-
-  elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.9.0
-    container_name: camunda-elasticsearch
-    environment:
-      - discovery.type=single-node
-      - xpack.security.enabled=false
-      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
-      - cluster.name=camunda
-      - bootstrap.memory_lock=true
-    ulimits:
-      memlock:
-        soft: -1
-        hard: -1
-    ports:
-      - "9200:9200"
-      - "9300:9300"
-    volumes:
-      - elasticsearch-data:/usr/share/elasticsearch/data
-    networks:
-      - camunda-network
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
+# Camunda 8 Self-Managed Stack for Local Development
+# Version: 8.3.12 (full patch version required for Docker Hub)
+# Authentication: Basic (demo/demo) - No Keycloak required
 
 networks:
   camunda-network:
@@ -88,3 +13,138 @@ volumes:
     driver: local
   elasticsearch-data:
     driver: local
+
+services:
+  # ========================================
+  # ZEEBE - Workflow Engine
+  # ========================================
+  zeebe:
+    image: camunda/zeebe:8.3.12
+    container_name: camunda-zeebe
+    ports:
+      - "26500:26500"  # gRPC API for workers
+      - "9600:9600"    # Monitoring/metrics
+    environment:
+      # Development mode - Security disabled
+      - ZEEBE_BROKER_GATEWAY_SECURITY_ENABLED=false
+      - ZEEBE_BROKER_GATEWAY_NETWORK_HOST=0.0.0.0
+      - ZEEBE_BROKER_NETWORK_HOST=0.0.0.0
+      - ZEEBE_LOG_LEVEL=info
+
+      # Elasticsearch Exporter (CRITICAL for Operate/Tasklist)
+      - ZEEBE_BROKER_EXPORTERS_ELASTICSEARCH_CLASSNAME=io.camunda.zeebe.exporter.ElasticsearchExporter
+      - ZEEBE_BROKER_EXPORTERS_ELASTICSEARCH_ARGS_URL=http://elasticsearch:9200
+      - ZEEBE_BROKER_EXPORTERS_ELASTICSEARCH_ARGS_BULK_SIZE=1
+
+      # Disk usage thresholds (prevent backpressure in dev)
+      - ZEEBE_BROKER_DATA_DISKUSAGECOMMANDWATERMARK=0.998
+      - ZEEBE_BROKER_DATA_DISKUSAGEREPLICATIONWATERMARK=0.999
+    volumes:
+      - zeebe-data:/usr/local/zeebe/data
+    networks:
+      - camunda-network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ========================================
+  # OPERATE - Process Monitoring UI
+  # ========================================
+  operate:
+    image: camunda/operate:8.3.12
+    container_name: camunda-operate
+    ports:
+      - "8081:8080"
+    environment:
+      # Zeebe connection
+      - CAMUNDA_OPERATE_ZEEBE_GATEWAYADDRESS=zeebe:26500
+
+      # Elasticsearch connections
+      - CAMUNDA_OPERATE_ELASTICSEARCH_URL=http://elasticsearch:9200
+      - CAMUNDA_OPERATE_ZEEBEELASTICSEARCH_URL=http://elasticsearch:9200
+
+      # Basic authentication (no Keycloak)
+      # Login: demo / demo
+      - CAMUNDA_OPERATE_AUTHENTICATION_METHOD=basic
+      - CAMUNDA_OPERATE_CSRFPREVENTIONENABLED=false
+
+      # Logging
+      - LOGGING_LEVEL_ROOT=INFO
+    networks:
+      - camunda-network
+    depends_on:
+      - zeebe
+      - elasticsearch
+    restart: unless-stopped
+
+  # ========================================
+  # TASKLIST - Human Task Management UI
+  # ========================================
+  tasklist:
+    image: camunda/tasklist:8.3.12
+    container_name: camunda-tasklist
+    ports:
+      - "8082:8080"
+    environment:
+      # Zeebe connection
+      - CAMUNDA_TASKLIST_ZEEBE_GATEWAYADDRESS=zeebe:26500
+
+      # Elasticsearch connections
+      - CAMUNDA_TASKLIST_ELASTICSEARCH_URL=http://elasticsearch:9200
+      - CAMUNDA_TASKLIST_ZEEBEELASTICSEARCH_URL=http://elasticsearch:9200
+
+      # Basic authentication (no Keycloak)
+      # Login: demo / demo
+      - CAMUNDA_TASKLIST_AUTHENTICATION_METHOD=basic
+      - CAMUNDA_TASKLIST_CSRFPREVENTIONENABLED=false
+
+      # GraphQL playground enabled
+      - GRAPHQL_PLAYGROUND_ENABLED=true
+    networks:
+      - camunda-network
+    depends_on:
+      - zeebe
+      - elasticsearch
+    restart: unless-stopped
+
+  # ========================================
+  # ELASTICSEARCH - Data Storage
+  # ========================================
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.9.0
+    container_name: camunda-elasticsearch
+    ports:
+      - "9200:9200"
+      - "9300:9300"
+    environment:
+      # Single node cluster for development
+      - discovery.type=single-node
+
+      # Security disabled (no SSL/TLS)
+      - xpack.security.enabled=false
+
+      # Memory settings (512MB heap)
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+
+      # Cluster settings
+      - cluster.name=camunda
+      - bootstrap.memory_lock=true
+
+      # Disable disk threshold checks in dev
+      - cluster.routing.allocation.disk.threshold_enabled=false
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    volumes:
+      - elasticsearch-data:/usr/share/elasticsearch/data
+    networks:
+      - camunda-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
