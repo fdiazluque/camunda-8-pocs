@@ -106,8 +106,8 @@ export function createCamundaClient(
   });
 
   try {
-    const client = new ZBClient({
-      hostname: finalConfig.gatewayAddress,
+    // ZBClient constructor: new ZBClient(gatewayAddress, options)
+    const client = new ZBClient(finalConfig.gatewayAddress!, {
       useTLS: finalConfig.useTLS,
       oAuth: finalConfig.oAuth,
       retry: finalConfig.retry,
