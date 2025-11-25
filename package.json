@@ -1,0 +1,50 @@
+{
+  "name": "camunda-8-pocs",
+  "version": "1.0.0",
+  "description": "Camunda 8 POCs for learning and practice with AI-assisted development",
+  "private": true,
+  "workspaces": [
+    "shared",
+    "labs/01-bpmn-basics/*",
+    "labs/02-service-tasks/*",
+    "labs/03-human-tasks/*",
+    "labs/04-advanced-patterns/*"
+  ],
+  "scripts": {
+    "test": "jest",
+    "test:coverage": "jest --coverage",
+    "infra:up": "cd infrastructure && docker-compose up -d",
+    "infra:down": "cd infrastructure && docker-compose down",
+    "infra:logs": "cd infrastructure && docker-compose logs -f",
+    "infra:ps": "cd infrastructure && docker-compose ps"
+  },
+  "devDependencies": {
+    "@types/jest": "^29.5.0",
+    "@types/node": "^20.0.0",
+    "jest": "^29.5.0",
+    "ts-jest": "^29.1.0",
+    "typescript": "^5.0.0",
+    "@typescript-eslint/eslint-plugin": "^6.0.0",
+    "@typescript-eslint/parser": "^6.0.0",
+    "eslint": "^8.50.0"
+  },
+  "dependencies": {
+    "zeebe-node": "^8.3.0"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=9.0.0"
+  },
+  "keywords": [
+    "camunda",
+    "camunda-8",
+    "zeebe",
+    "bpmn",
+    "workflow",
+    "learning",
+    "poc",
+    "ai-assisted"
+  ],
+  "author": "",
+  "license": "MIT"
+}

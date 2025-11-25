@@ -1,0 +1,44 @@
+{
+  "name": "@lab/lab-001-hello-world",
+  "version": "1.0.0",
+  "description": "LAB-001: Hello World - Your first Camunda 8 workflow",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "test": "jest",
+    "test:unit": "jest --testPathPattern=unit",
+    "test:integration": "jest --testPathPattern=integration",
+    "test:coverage": "jest --coverage",
+    "test:watch": "jest --watch",
+    "dev": "ts-node src/index.ts",
+    "deploy": "ts-node deployment/deploy.ts",
+    "start-instance": "ts-node scripts/start-instance.ts",
+    "check-health": "ts-node scripts/check-health.ts",
+    "lint": "eslint src test --ext .ts",
+    "clean": "rm -rf dist coverage"
+  },
+  "keywords": [
+    "camunda",
+    "camunda-8",
+    "zeebe",
+    "bpmn",
+    "workflow",
+    "hello-world",
+    "tutorial"
+  ],
+  "dependencies": {
+    "@shared/camunda-utils": "*",
+    "zeebe-node": "^8.3.0"
+  },
+  "devDependencies": {
+    "@types/jest": "^29.5.0",
+    "@types/node": "^20.0.0",
+    "jest": "^29.5.0",
+    "ts-jest": "^29.1.0",
+    "ts-node": "^10.9.0",
+    "typescript": "^5.0.0",
+    "eslint": "^8.50.0",
+    "@typescript-eslint/eslint-plugin": "^6.0.0",
+    "@typescript-eslint/parser": "^6.0.0"
+  }
+}

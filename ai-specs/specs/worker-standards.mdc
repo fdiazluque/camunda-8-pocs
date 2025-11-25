@@ -1,0 +1,735 @@
+---
+description: Worker implementation standards for Camunda 8 including structure patterns, business logic separation, error handling, configuration, and testing approaches.
+alwaysApply: true
+---
+
+# Worker Implementation Standards
+
+## Worker Structure
+
+### Basic Worker Pattern
+
+```typescript
+import { ZBClient } from 'zeebe-node';
+
+export function registerProcessPaymentWorker(client: ZBClient): void {
+  client.createWorker({
+    taskType: 'process-payment',
+    taskHandler: handleProcessPayment,
+    timeout: 10000,
+    maxJobsToActivate: 5,
+    pollInterval: 1000,
+  });
+}
+
+async function handleProcessPayment(job) {
+  const { amount, currency, orderId } = job.variables;
+
+  try {
+    // Delegate to service
+    const result = await paymentService.process(amount, currency);
+
+    // Complete with output
+    return job.complete({
+      paymentId: result.id,
+      transactionRef: result.reference,
+      processedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    return handleError(job, error);
+  }
+}
+```
+
+### Typed Worker Pattern
+
+```typescript
+// Define input/output interfaces
+interface ProcessPaymentInput {
+  amount: number;
+  currency: string;
+  orderId: string;
+}
+
+interface ProcessPaymentOutput {
+  paymentId: string;
+  transactionRef: string;
+  processedAt: string;
+}
+
+// Type-safe worker
+export function registerProcessPaymentWorker(client: ZBClient): void {
+  client.createWorker<ProcessPaymentInput, ProcessPaymentOutput>({
+    taskType: 'process-payment',
+    taskHandler: async (job) => {
+      // TypeScript knows the types
+      const { amount, currency, orderId } = job.variables;
+
+      const result = await paymentService.process(amount, currency);
+
+      return job.complete({
+        paymentId: result.id,
+        transactionRef: result.reference,
+        processedAt: new Date().toISOString(),
+      });
+    },
+  });
+}
+```
+
+---
+
+## Business Logic Separation
+
+### Three-Layer Architecture
+
+```
+Worker (thin) → Service (business logic) → Repository/External API
+```
+
+### Example Implementation
+
+**Service Layer** (`services/payment.service.ts`):
+```typescript
+export class PaymentService {
+  constructor(
+    private paymentGateway: PaymentGateway,
+    private orderRepository: OrderRepository
+  ) {}
+
+  async processPayment(
+    amount: number,
+    currency: string
+  ): Promise<PaymentResult> {
+    // Validation
+    if (amount <= 0) {
+      throw new ValidationError('Amount must be positive');
+    }
+
+    // Business logic
+    const order = await this.orderRepository.findByCurrency(currency);
+    const adjustedAmount = this.applyBusinessRules(amount, order);
+
+    // External call
+    const result = await this.paymentGateway.charge(adjustedAmount, currency);
+
+    return result;
+  }
+
+  private applyBusinessRules(amount: number, order: Order): number {
+    // Business logic here
+    return amount;
+  }
+}
+```
+
+**Worker** (`workers/process-payment.worker.ts`):
+```typescript
+import { PaymentService } from '../services/payment.service';
+
+const paymentService = new PaymentService(
+  new PaymentGateway(),
+  new OrderRepository()
+);
+
+export function registerProcessPaymentWorker(client: ZBClient): void {
+  client.createWorker({
+    taskType: 'process-payment',
+    taskHandler: async (job) => {
+      const { amount, currency } = job.variables;
+
+      try {
+        // Delegate to service
+        const result = await paymentService.processPayment(amount, currency);
+
+        // Map to process variables
+        return job.complete({
+          paymentId: result.id,
+          transactionRef: result.reference,
+        });
+      } catch (error) {
+        return handlePaymentError(job, error);
+      }
+    },
+  });
+}
+```
+
+**Benefits**:
+- ✅ Service is testable without Zeebe
+- ✅ Business logic is reusable
+- ✅ Worker is thin and focused
+- ✅ Clear separation of concerns
+
+---
+
+## Process Variable Handling
+
+### Typed Access
+
+```typescript
+// Define types
+interface OrderVariables {
+  orderId: string;
+  items: Array<{ id: string; quantity: number }>;
+  customerId: string;
+}
+
+// Type-safe access
+async function handleOrder(job: Job<OrderVariables>) {
+  const { orderId, items, customerId } = job.variables;
+  // TypeScript ensures these exist
+}
+```
+
+### Immutability
+
+```typescript
+// ✅ Good - create new object
+async function handleTask(job) {
+  const output = {
+    ...job.variables,  // Preserve existing
+    processedAt: new Date().toISOString(),
+    status: 'completed',
+  };
+
+  return job.complete(output);
+}
+
+// ❌ Bad - mutate input
+async function handleTask(job) {
+  job.variables.status = 'completed';  // Don't mutate
+  return job.complete(job.variables);
+}
+```
+
+### Variable Transformation
+
+```typescript
+async function handleTask(job) {
+  const { rawData } = job.variables;
+
+  // Transform for business logic
+  const normalized = normalizeData(rawData);
+
+  // Process
+  const result = await service.process(normalized);
+
+  // Transform for process
+  return job.complete({
+    processedData: result,
+    completedAt: new Date().toISOString(),
+  });
+}
+```
+
+---
+
+## Error Handling
+
+### Error Classification
+
+```typescript
+async function handleTask(job) {
+  try {
+    const result = await businessOperation(job.variables);
+
+    // Business validation
+    if (!result.isValid) {
+      // BPMN Error - can be caught in process
+      return job.error('VALIDATION_FAILED', result.reason, {
+        validationErrors: result.errors
+      });
+    }
+
+    return job.complete({ result });
+
+  } catch (error) {
+    if (error instanceof BusinessError) {
+      // Expected business error
+      return job.error(error.code, error.message);
+    } else if (error instanceof NetworkError) {
+      // Transient error - will be retried
+      throw error;
+    } else {
+      // Unexpected error - log and create incident
+      logger.error('Unexpected error', { error, job });
+      throw error;
+    }
+  }
+}
+```
+
+### Error Response Format
+
+```typescript
+// BPMN Error
+return job.error(
+  'PAYMENT_DECLINED',                    // Error code
+  'Insufficient funds in account',       // Error message
+  { accountBalance: 50, required: 100 }  // Error variables
+);
+```
+
+### Error Hierarchy
+
+```typescript
+class BusinessError extends Error {
+  constructor(public code: string, message: string) {
+    super(message);
+    this.name = 'BusinessError';
+  }
+}
+
+class ValidationError extends BusinessError {
+  constructor(message: string, public details: any) {
+    super('VALIDATION_ERROR', message);
+  }
+}
+
+class ResourceNotFoundError extends BusinessError {
+  constructor(resource: string, id: string) {
+    super('RESOURCE_NOT_FOUND', `${resource} ${id} not found`);
+  }
+}
+```
+
+### Logging with Context
+
+```typescript
+import { Logger } from '../lib/logger';
+
+async function handleTask(job) {
+  const logger = new Logger('ProcessPaymentWorker');
+
+  logger.info('Processing payment job', {
+    jobKey: job.key,
+    processInstanceKey: job.processInstanceKey,
+    amount: job.variables.amount,
+  });
+
+  try {
+    const result = await processPayment(job.variables);
+
+    logger.info('Payment processed successfully', {
+      jobKey: job.key,
+      paymentId: result.id,
+    });
+
+    return job.complete({ result });
+
+  } catch (error) {
+    logger.error('Payment processing failed', {
+      jobKey: job.key,
+      error: error.message,
+      stack: error.stack,
+    });
+
+    throw error;
+  }
+}
+```
+
+---
+
+## Worker Configuration
+
+### Default Configuration
+
+```typescript
+const DEFAULT_CONFIG = {
+  timeout: 10000,           // 10 seconds
+  maxJobsToActivate: 5,     // Process 5 jobs at once
+  pollInterval: 1000,       // Poll every 1 second
+  fetchVariable: undefined, // Fetch all variables
+};
+```
+
+### Task-Specific Configuration
+
+```typescript
+// Quick API call
+client.createWorker({
+  taskType: 'send-notification',
+  taskHandler: handleNotification,
+  timeout: 5000,            // Quick task
+  maxJobsToActivate: 10,    // High throughput
+  pollInterval: 500,        // Poll frequently
+});
+
+// Heavy computation
+client.createWorker({
+  taskType: 'generate-report',
+  taskHandler: handleReport,
+  timeout: 60000,           // 1 minute
+  maxJobsToActivate: 1,     // One at a time
+  pollInterval: 5000,       // Poll infrequently
+});
+
+// External API with specific variables
+client.createWorker({
+  taskType: 'call-external-api',
+  taskHandler: handleApiCall,
+  timeout: 30000,
+  maxJobsToActivate: 3,
+  fetchVariable: ['apiEndpoint', 'apiKey', 'payload'],  // Only needed vars
+});
+```
+
+### Configuration Guidelines
+
+| Task Type | Timeout | maxJobsToActivate | pollInterval |
+|-----------|---------|-------------------|--------------|
+| Quick API | 5-10s | 5-10 | 500-1000ms |
+| Database | 10-30s | 3-5 | 1000ms |
+| Heavy computation | 30-60s | 1-2 | 2000-5000ms |
+| External API | 15-30s | 3-5 | 1000ms |
+| Human task trigger | 5s | 10 | 500ms |
+
+---
+
+## Testing
+
+### Unit Testing Workers
+
+```typescript
+// Mock job object
+const createMockJob = (variables: any) => ({
+  key: '123',
+  type: 'process-payment',
+  processInstanceKey: '456',
+  variables,
+  complete: jest.fn(),
+  error: jest.fn(),
+  fail: jest.fn(),
+});
+
+// Test worker handler
+describe('ProcessPaymentWorker', () => {
+  it('should complete job successfully with valid payment', async () => {
+    // Arrange
+    const mockJob = createMockJob({
+      amount: 100,
+      currency: 'USD',
+      orderId: 'ORD-123',
+    });
+
+    const mockService = {
+      processPayment: jest.fn().mockResolvedValue({
+        id: 'PAY-123',
+        reference: 'REF-456',
+      }),
+    };
+
+    // Act
+    await handleProcessPayment(mockJob, mockService);
+
+    // Assert
+    expect(mockService.processPayment).toHaveBeenCalledWith(100, 'USD');
+    expect(mockJob.complete).toHaveBeenCalledWith({
+      paymentId: 'PAY-123',
+      transactionRef: 'REF-456',
+      processedAt: expect.any(String),
+    });
+  });
+
+  it('should return BPMN error for validation failure', async () => {
+    // Arrange
+    const mockJob = createMockJob({
+      amount: -50,  // Invalid amount
+      currency: 'USD',
+    });
+
+    // Act
+    await handleProcessPayment(mockJob);
+
+    // Assert
+    expect(mockJob.error).toHaveBeenCalledWith(
+      'VALIDATION_ERROR',
+      'Amount must be positive',
+      expect.any(Object)
+    );
+  });
+});
+```
+
+### Unit Testing Services
+
+```typescript
+describe('PaymentService', () => {
+  let service: PaymentService;
+  let mockGateway: jest.Mocked<PaymentGateway>;
+
+  beforeEach(() => {
+    mockGateway = {
+      charge: jest.fn(),
+    } as any;
+
+    service = new PaymentService(mockGateway);
+  });
+
+  it('should process valid payment', async () => {
+    // Arrange
+    mockGateway.charge.mockResolvedValue({
+      id: 'PAY-123',
+      reference: 'REF-456',
+    });
+
+    // Act
+    const result = await service.processPayment(100, 'USD');
+
+    // Assert
+    expect(result.id).toBe('PAY-123');
+    expect(mockGateway.charge).toHaveBeenCalledWith(100, 'USD');
+  });
+
+  it('should throw ValidationError for negative amount', async () => {
+    // Act & Assert
+    await expect(
+      service.processPayment(-50, 'USD')
+    ).rejects.toThrow(ValidationError);
+  });
+});
+```
+
+### Integration Testing
+
+```typescript
+describe('Payment Workflow - Integration', () => {
+  let client: ZBClient;
+
+  beforeAll(async () => {
+    client = new ZBClient({ gatewayAddress: 'localhost:26500' });
+
+    // Deploy workflow
+    await client.deployProcess('./diagram/payment-process.bpmn');
+
+    // Register workers
+    registerProcessPaymentWorker(client);
+  });
+
+  afterAll(async () => {
+    await client.close();
+  });
+
+  it('should complete payment workflow successfully', async () => {
+    // Start process instance
+    const result = await client.createProcessInstanceWithResult({
+      bpmnProcessId: 'payment-process',
+      variables: {
+        amount: 100,
+        currency: 'USD',
+        orderId: 'ORD-123',
+      },
+      requestTimeout: 10000,
+    });
+
+    // Assert outcome
+    expect(result.variables.paymentId).toBeDefined();
+    expect(result.variables.status).toBe('completed');
+  });
+
+  it('should handle validation error', async () => {
+    // Start process with invalid data
+    const result = await client.createProcessInstanceWithResult({
+      bpmnProcessId: 'payment-process',
+      variables: {
+        amount: -50,  // Invalid
+        currency: 'USD',
+      },
+      requestTimeout: 10000,
+    });
+
+    // Assert error path taken
+    expect(result.variables.errorCode).toBe('VALIDATION_ERROR');
+  });
+});
+```
+
+---
+
+## Common Patterns
+
+### Idempotent Worker
+
+```typescript
+async function handleCreateOrder(job) {
+  const { orderId } = job.variables;
+
+  // Check if already processed
+  const existing = await orderRepo.findById(orderId);
+  if (existing) {
+    return job.complete({
+      orderId: existing.id,
+      alreadyExists: true,
+    });
+  }
+
+  // Create new order
+  const order = await orderRepo.create(job.variables);
+
+  return job.complete({
+    orderId: order.id,
+    createdAt: order.createdAt,
+  });
+}
+```
+
+### Batch Processing Worker
+
+```typescript
+async function handleBatchNotification(job) {
+  const { recipients } = job.variables;
+
+  const results = await Promise.allSettled(
+    recipients.map(r => notificationService.send(r))
+  );
+
+  const successful = results.filter(r => r.status === 'fulfilled').length;
+  const failed = results.filter(r => r.status === 'rejected').length;
+
+  return job.complete({
+    totalRecipients: recipients.length,
+    successful,
+    failed,
+  });
+}
+```
+
+### Retry with Backoff
+
+```typescript
+async function handleExternalApiCall(job) {
+  const maxRetries = 3;
+  let attempt = 0;
+
+  while (attempt < maxRetries) {
+    try {
+      const result = await externalApi.call(job.variables);
+      return job.complete({ result });
+    } catch (error) {
+      attempt++;
+
+      if (attempt >= maxRetries) {
+        // Final attempt failed
+        throw error;
+      }
+
+      // Exponential backoff
+      const delay = Math.pow(2, attempt) * 1000;
+      await sleep(delay);
+    }
+  }
+}
+```
+
+### Conditional Completion
+
+```typescript
+async function handleApproval(job) {
+  const { amount, requesterId } = job.variables;
+
+  // Get approval
+  const approved = await approvalService.check(amount, requesterId);
+
+  if (approved) {
+    return job.complete({
+      approved: true,
+      approvedAt: new Date().toISOString(),
+    });
+  } else {
+    // Throw BPMN error to take rejection path
+    return job.error(
+      'APPROVAL_REJECTED',
+      'Request does not meet approval criteria',
+      { amount, requesterId }
+    );
+  }
+}
+```
+
+---
+
+## Performance Optimization
+
+### Variable Fetching
+
+```typescript
+// Fetch only needed variables
+client.createWorker({
+  taskType: 'process-payment',
+  fetchVariable: ['amount', 'currency', 'orderId'],  // Explicit list
+  taskHandler: handlePayment,
+});
+```
+
+### Connection Pooling
+
+```typescript
+// Reuse database connections
+const pool = new Pool({
+  max: 10,
+  idleTimeoutMillis: 30000,
+});
+
+// Use in service
+export class OrderService {
+  async findOrder(id: string) {
+    const client = await pool.connect();
+    try {
+      const result = await client.query('SELECT * FROM orders WHERE id = $1', [id]);
+      return result.rows[0];
+    } finally {
+      client.release();
+    }
+  }
+}
+```
+
+### Caching
+
+```typescript
+const cache = new Map();
+
+async function handleEnrichData(job) {
+  const { productId } = job.variables;
+
+  // Check cache first
+  let product = cache.get(productId);
+
+  if (!product) {
+    product = await productService.fetch(productId);
+    cache.set(productId, product);
+  }
+
+  return job.complete({ product });
+}
+```
+
+---
+
+## Worker Registry Pattern
+
+```typescript
+// workers/index.ts
+import { ZBClient } from 'zeebe-node';
+import { registerProcessPaymentWorker } from './process-payment.worker';
+import { registerSendNotificationWorker } from './send-notification.worker';
+import { registerValidateOrderWorker } from './validate-order.worker';
+
+export function registerAllWorkers(client: ZBClient): void {
+  registerProcessPaymentWorker(client);
+  registerSendNotificationWorker(client);
+  registerValidateOrderWorker(client);
+
+  console.log('All workers registered');
+}
+
+// app.ts
+const client = new ZBClient({ ... });
+registerAllWorkers(client);
+```
+
+---
+
+These standards ensure worker implementations are consistent, testable, and follow best practices for Camunda 8 / Zeebe integration.

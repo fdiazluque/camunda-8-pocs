@@ -1,0 +1,551 @@
+---
+description: BPMN modeling standards for Camunda 8 including naming conventions, task configuration, gateway usage, event handling, and diagram documentation best practices.
+alwaysApply: true
+---
+
+# BPMN Modeling Standards for Camunda 8
+
+## Naming Conventions
+
+### Tasks
+
+**Convention**: Use verbs in imperative form
+
+```
+✅ Good:
+- Process Payment
+- Send Notification
+- Validate Order
+- Calculate Total
+- Update Inventory
+
+❌ Avoid:
+- Payment Processing
+- Notification
+- Order
+- Total
+- Inventory Update
+```
+
+### Events
+
+**Convention**: Use nouns or past participles
+
+```
+✅ Good:
+- Order Received
+- Payment Completed
+- Timeout Occurred
+- Error Detected
+- Process Started
+
+❌ Avoid:
+- Receiving Order
+- Complete Payment
+- Timeout
+- Detect Error
+- Start
+```
+
+### Gateways
+
+**Convention**: Phrase as questions
+
+```
+✅ Good:
+- Amount > 1000?
+- Payment Approved?
+- Stock Available?
+- Is Premium Customer?
+- Order Valid?
+
+❌ Avoid:
+- Check Amount
+- Approval
+- Stock Check
+- Premium
+- Validation
+```
+
+### Process IDs
+
+**Convention**: Use kebab-case for process IDs
+
+```
+✅ Good:
+- order-fulfillment
+- payment-processing
+- user-registration
+- invoice-approval
+
+❌ Avoid:
+- OrderFulfillment
+- payment_processing
+- UserRegistration
+- invoiceApproval
+```
+
+---
+
+## Service Task Configuration
+
+### Task Type
+
+**Convention**: Use kebab-case for task types
+
+```xml
+<bpmn:serviceTask id="ProcessPayment" name="Process Payment">
+  <bpmn:extensionElements>
+    <zeebe:taskDefinition type="process-payment" />
+  </bpmn:extensionElements>
+</bpmn:serviceTask>
+```
+
+**Guidelines**:
+- Match task type to worker registration
+- Use descriptive, action-oriented names
+- Keep consistent across related tasks
+- Avoid generic names like "task1", "execute"
+
+### Task Headers
+
+**Pattern**: Use headers for configuration
+
+```xml
+<bpmn:serviceTask id="SendEmail" name="Send Email">
+  <bpmn:extensionElements>
+    <zeebe:taskDefinition type="send-email" />
+    <zeebe:taskHeaders>
+      <zeebe:header key="emailType" value="confirmation" />
+      <zeebe:header key="template" value="order-confirmation" />
+    </zeebe:taskHeaders>
+  </bpmn:extensionElements>
+</bpmn:serviceTask>
+```
+
+**Use headers for**:
+- Configuration values
+- Template names
+- Routing information
+- Feature flags
+
+### Retries Configuration
+
+**Pattern**: Configure retry behavior
+
+```xml
+<bpmn:serviceTask id="CallAPI" name="Call External API">
+  <bpmn:extensionElements>
+    <zeebe:taskDefinition type="call-api" retries="3" />
+  </bpmn:extensionElements>
+</bpmn:serviceTask>
+```
+
+**Guidelines**:
+- Default retries: 3
+- Critical tasks: 5
+- Idempotent tasks: Higher retries OK
+- Non-idempotent: Lower retries
+
+### Timeout Configuration
+
+**Pattern**: Set appropriate timeouts
+
+- Quick tasks (API calls): 10-30 seconds
+- Medium tasks (processing): 1-2 minutes
+- Long tasks (reports): 5-10 minutes
+- Very long tasks: Consider async patterns
+
+---
+
+## User Task Configuration
+
+### Task Assignment
+
+**Pattern**: Assign to groups, not individuals
+
+```xml
+<bpmn:userTask id="ApproveOrder" name="Approve Order">
+  <bpmn:extensionElements>
+    <zeebe:assignmentDefinition
+      candidateGroups="=managers" />
+  </bpmn:extensionElements>
+</bpmn:userTask>
+```
+
+**Assignment Strategies**:
+
+| Strategy | Use Case | Example |
+|----------|----------|---------|
+| `candidateGroups` | Role-based routing | `="managers"` |
+| `candidateUsers` | Specific users | `="user1,user2"` |
+| `assignee` | Direct assignment | `=requesterId` |
+| Expression | Dynamic routing | `=if amount > 1000 then "senior-managers" else "managers"` |
+
+### Form Configuration
+
+**Pattern**: Define form schemas
+
+```xml
+<bpmn:userTask id="FillForm" name="Fill Application Form">
+  <bpmn:extensionElements>
+    <zeebe:formDefinition formKey="application-form" />
+  </bpmn:extensionElements>
+</bpmn:userTask>
+```
+
+### Due Dates
+
+**Pattern**: Set due dates for time-sensitive tasks
+
+```xml
+<bpmn:userTask id="Review" name="Review Document">
+  <bpmn:extensionElements>
+    <zeebe:taskDefinition
+      dueDate="=now() + duration('P3D')" />
+  </bpmn:extensionElements>
+</bpmn:userTask>
+```
+
+---
+
+## Gateway Usage
+
+### Exclusive Gateway (XOR)
+
+**Use when**: Only one path should be taken
+
+```
+         Amount > 1000?
+              /  \
+        Yes  /    \  No
+            /      \
+    Senior Review  Auto-Approve
+```
+
+**Conditions**:
+```xml
+<bpmn:exclusiveGateway id="AmountCheck" name="Amount > 1000?">
+  <bpmn:outgoing>highAmount</bpmn:outgoing>
+  <bpmn:outgoing>lowAmount</bpmn:outgoing>
+</bpmn:exclusiveGateway>
+
+<bpmn:sequenceFlow id="highAmount" sourceRef="AmountCheck" targetRef="SeniorReview">
+  <bpmn:conditionExpression>=amount > 1000</bpmn:conditionExpression>
+</bpmn:sequenceFlow>
+
+<bpmn:sequenceFlow id="lowAmount" sourceRef="AmountCheck" targetRef="AutoApprove">
+  <bpmn:conditionExpression>=amount <= 1000</bpmn:conditionExpression>
+</bpmn:sequenceFlow>
+```
+
+**Guidelines**:
+- All outgoing flows must have conditions except default
+- Conditions should be mutually exclusive
+- Cover all possible cases
+- Use default flow for "else" condition
+
+### Parallel Gateway (AND)
+
+**Use when**: All paths should execute concurrently
+
+```
+      Parallel Gateway
+          /  |  \
+         /   |   \
+    Check   Check  Check
+    Stock   Credit  Address
+        \   |   /
+         \  |  /
+      Join Gateway
+```
+
+**Guidelines**:
+- Use for independent parallel tasks
+- Join gateway waits for all paths
+- Variables from all paths are merged
+- Consider performance implications
+
+### Inclusive Gateway (OR)
+
+**Use when**: One or more paths should execute
+
+```
+    Services Needed?
+        /  |  \
+   Express | Standard
+   Shipping| Insurance
+       \   |   /
+        Join
+```
+
+**Guidelines**:
+- Use when multiple paths can be true
+- More flexible than parallel gateway
+- Less common than XOR or AND
+- Useful for optional services
+
+### Event-Based Gateway
+
+**Use when**: Waiting for one of multiple events
+
+```
+    Event Gateway
+        /    \
+   Message  Timer
+   Received Expired
+```
+
+**Use cases**:
+- Waiting for external message OR timeout
+- First-come-first-served patterns
+- Competitive events
+
+---
+
+## Event Handling
+
+### Start Events
+
+**Types**:
+- **None Start**: Manual start
+- **Timer Start**: Scheduled execution
+- **Message Start**: Triggered by message
+
+```xml
+<!-- Message Start Event -->
+<bpmn:startEvent id="OrderReceived" name="Order Received">
+  <bpmn:messageEventDefinition messageRef="new-order" />
+</bpmn:startEvent>
+```
+
+### Intermediate Events
+
+**Timer Event**:
+```xml
+<bpmn:intermediateCatchEvent id="Wait3Days" name="Wait 3 Days">
+  <bpmn:timerEventDefinition>
+    <bpmn:timeDuration>P3D</bpmn:timeDuration>
+  </bpmn:timerEventDefinition>
+</bpmn:intermediateCatchEvent>
+```
+
+**Message Event**:
+```xml
+<bpmn:intermediateCatchEvent id="PaymentReceived" name="Payment Received">
+  <bpmn:messageEventDefinition messageRef="payment-confirmed" />
+</bpmn:intermediateCatchEvent>
+```
+
+### Boundary Events
+
+**Error Boundary Event**:
+```xml
+<bpmn:boundaryEvent id="PaymentError" name="Payment Failed"
+                    attachedToRef="ProcessPayment">
+  <bpmn:errorEventDefinition errorRef="PAYMENT_FAILED" />
+</bpmn:boundaryEvent>
+```
+
+**Timer Boundary Event** (non-interrupting):
+```xml
+<bpmn:boundaryEvent id="Reminder" name="Send Reminder"
+                    cancelActivity="false" attachedToRef="ApproveTask">
+  <bpmn:timerEventDefinition>
+    <bpmn:timeDuration>P2D</bpmn:timeDuration>
+  </bpmn:timerEventDefinition>
+</bpmn:boundaryEvent>
+```
+
+### End Events
+
+**Types**:
+- **None End**: Normal completion
+- **Error End**: Propagate error
+- **Terminate End**: Stop all active paths
+
+```xml
+<!-- Error End Event -->
+<bpmn:endEvent id="OrderFailed" name="Order Failed">
+  <bpmn:errorEventDefinition errorRef="ORDER_FAILED" />
+</bpmn:endEvent>
+```
+
+---
+
+## Process Variables
+
+### Input/Output Mapping
+
+**Pattern**: Map variables at task boundaries
+
+```xml
+<bpmn:serviceTask id="CalculateTotal" name="Calculate Total">
+  <bpmn:extensionElements>
+    <zeebe:ioMapping>
+      <!-- Input mapping -->
+      <zeebe:input source="=items" target="orderItems" />
+      <zeebe:input source="=discount" target="discountRate" />
+
+      <!-- Output mapping -->
+      <zeebe:output source="=totalAmount" target="calculatedTotal" />
+    </zeebe:ioMapping>
+  </bpmn:extensionElements>
+</bpmn:serviceTask>
+```
+
+**Guidelines**:
+- Use input mapping to prepare worker inputs
+- Use output mapping to structure results
+- Avoid passing entire objects unnecessarily
+- Transform data at boundaries, not in workers
+
+### Variable Scope
+
+**Levels**:
+1. **Global**: Available to entire process
+2. **Local**: Scoped to subprocess/task
+3. **Output**: Returned by tasks
+
+**Best practices**:
+- Keep global variables minimal
+- Use local variables for temporary data
+- Clear naming to indicate scope
+- Document expected variables
+
+---
+
+## Documentation
+
+### Process Documentation
+
+**Required in diagram**:
+- Process description as annotation
+- Purpose and trigger conditions
+- Expected input variables
+- Output variables produced
+- Error handling strategy
+
+### Task Documentation
+
+**Include for each task**:
+- Task purpose
+- Required input variables
+- Expected output variables
+- Error scenarios
+- Timeout considerations
+
+### Annotations
+
+**Use annotations for**:
+- Complex business rules
+- Integration points
+- Performance considerations
+- Security requirements
+- Compliance notes
+
+---
+
+## Diagram Organization
+
+### Layout Best Practices
+
+- **Left to right flow**: Main happy path
+- **Vertical spacing**: Error paths below
+- **Grouping**: Related tasks together
+- **Alignment**: Use grid for clean layout
+- **Labels**: Clear, readable text
+- **Colors**: Consistent use (optional)
+
+### Size Guidelines
+
+- **Small diagrams**: < 10 activities
+- **Medium diagrams**: 10-20 activities
+- **Large diagrams**: 20-30 activities
+- **Consider splitting**: > 30 activities
+
+### Subprocess Usage
+
+**When to use subprocesses**:
+- Logical grouping of activities
+- Reusable process fragments
+- Error handling scope
+- Transaction boundaries
+
+---
+
+## Version Control
+
+### Process Versioning
+
+**Convention**: Include version in process name
+
+```xml
+<bpmn:process id="order-fulfillment" name="Order Fulfillment v2.1">
+```
+
+**Versioning strategy**:
+- Major version: Breaking changes
+- Minor version: New features
+- Patch version: Bug fixes
+
+### Migration Considerations
+
+- Document breaking changes
+- Test migration scenarios
+- Plan for running instances
+- Communicate version changes
+
+---
+
+## Common Patterns
+
+### Retry Pattern
+
+```
+Service Task → Error Boundary → Wait Timer → Loop back
+```
+
+### Approval Pattern
+
+```
+Submit → Approve Task → Approved? → Yes: Continue / No: Revise → Loop
+```
+
+### Saga Pattern
+
+```
+Book Flight → Book Hotel → Book Car
+     ↓ error       ↓ error     ↓ error
+Cancel Flight  Cancel Hotel  Cancel Car
+```
+
+### Escalation Pattern
+
+```
+Assign Task → Timer (2 days) → Escalate → Reassign to Manager
+```
+
+---
+
+## Quality Checklist
+
+Before deploying a BPMN diagram:
+
+- [ ] All tasks have clear names (verbs)
+- [ ] All events have clear names (nouns)
+- [ ] All gateways are labeled (questions)
+- [ ] Process ID uses kebab-case
+- [ ] Service tasks have task types defined
+- [ ] Gateway conditions cover all cases
+- [ ] Error handling is implemented
+- [ ] Process has start and end events
+- [ ] Variables are documented
+- [ ] Diagram is properly laid out
+- [ ] Annotations explain complex logic
+- [ ] Version is documented
+- [ ] Tested in local environment
+
+---
+
+These standards ensure BPMN diagrams are consistent, maintainable, and properly configured for Camunda 8 / Zeebe execution.

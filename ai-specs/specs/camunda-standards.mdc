@@ -1,0 +1,581 @@
+---
+description: Camunda 8 specific development standards including Zeebe client patterns, worker registration, process variables, error handling, and best practices for workflow automation.
+alwaysApply: true
+---
+
+# Camunda 8 Development Standards
+
+## Table of Contents
+
+- [Zeebe Client Management](#zeebe-client-management)
+- [Worker Registration](#worker-registration)
+- [Process Variables](#process-variables)
+- [Error Handling](#error-handling)
+- [Best Practices](#best-practices)
+- [Performance Considerations](#performance-considerations)
+
+---
+
+## Zeebe Client Management
+
+### Client Initialization
+
+**Pattern**: Create a single Zeebe client instance per application
+
+```typescript
+import { ZBClient } from 'zeebe-node';
+
+const client = new ZBClient({
+  gatewayAddress: process.env.ZEEBE_ADDRESS || 'localhost:26500',
+  useTLS: process.env.ZEEBE_USE_TLS === 'true',
+});
+```
+
+**Configuration Best Practices**:
+- Use environment variables for connection settings
+- Create wrapper class for client management
+- Implement singleton pattern for client instance
+- Configure appropriate timeouts
+
+### Retry Logic
+
+**Pattern**: Configure retry behavior at the client level
+
+```typescript
+const client = new ZBClient({
+  gatewayAddress: 'localhost:26500',
+  retry: true,
+  maxRetries: 3,
+  maxRetryTimeout: 3000,
+});
+```
+
+**Guidelines**:
+- Enable retries for transient network failures
+- Set reasonable max retry attempts (3-5)
+- Configure exponential backoff
+- Log retry attempts for debugging
+
+### Graceful Shutdown
+
+**Pattern**: Always close client on application shutdown
+
+```typescript
+process.on('SIGINT', async () => {
+  console.log('Shutting down gracefully...');
+  await client.close();
+  process.exit(0);
+});
+
+process.on('SIGTERM', async () => {
+  console.log('Shutting down gracefully...');
+  await client.close();
+  process.exit(0);
+});
+```
+
+**Guidelines**:
+- Handle SIGINT and SIGTERM signals
+- Close client before process exit
+- Complete in-flight jobs before closing
+- Set timeout for graceful shutdown
+
+---
+
+## Worker Registration
+
+### Worker Configuration
+
+**Pattern**: Configure workers with appropriate settings
+
+```typescript
+client.createWorker({
+  taskType: 'process-payment',
+  taskHandler: handlePayment,
+  timeout: 10000,              // 10 seconds
+  maxJobsToActivate: 5,        // Process 5 jobs concurrently
+  pollInterval: 1000,          // Poll every 1 second
+  fetchVariable: ['amount', 'currency'],  // Only fetch needed variables
+});
+```
+
+**Configuration Guidelines**:
+
+| Setting | Recommended Value | Purpose |
+|---------|-------------------|---------|
+| `timeout` | 10000-60000ms | Time worker has to complete job |
+| `maxJobsToActivate` | 1-10 | Concurrent jobs per worker |
+| `pollInterval` | 1000-5000ms | Frequency of polling Zeebe |
+| `fetchVariable` | Specific list | Reduce data transfer |
+
+### Handler Pattern
+
+**Pattern**: Implement stateless task handlers
+
+```typescript
+async function handlePayment(job) {
+  const { amount, currency } = job.variables;
+
+  try {
+    // Business logic
+    const result = await paymentService.process(amount, currency);
+
+    // Complete job with output
+    return job.complete({
+      paymentId: result.id,
+      status: 'completed',
+    });
+  } catch (error) {
+    // Handle errors appropriately
+    if (error.isBusinessError) {
+      return job.error('PAYMENT_FAILED', error.message);
+    } else {
+      throw error; // Creates incident
+    }
+  }
+}
+```
+
+**Handler Guidelines**:
+- Keep handlers stateless
+- Delegate business logic to services
+- Use typed interfaces for variables
+- Handle both business and technical errors
+- Return job completion or error
+
+### Worker Naming
+
+**Convention**: Use kebab-case for task types
+
+```typescript
+// Good
+taskType: 'process-payment'
+taskType: 'send-notification'
+taskType: 'validate-order'
+
+// Avoid
+taskType: 'ProcessPayment'
+taskType: 'send_notification'
+taskType: 'validateOrder'
+```
+
+---
+
+## Process Variables
+
+### Naming Conventions
+
+**Convention**: Use camelCase for all process variables
+
+```typescript
+// Good
+const variables = {
+  orderId: '12345',
+  customerEmail: 'user@example.com',
+  totalAmount: 100.50,
+  shippingAddress: { ... },
+};
+
+// Avoid
+const variables = {
+  order_id: '12345',
+  'customer-email': 'user@example.com',
+};
+```
+
+### Type Safety
+
+**Pattern**: Define TypeScript interfaces for variables
+
+```typescript
+// Input variables interface
+interface ProcessPaymentInput {
+  orderId: string;
+  amount: number;
+  currency: string;
+}
+
+// Output variables interface
+interface ProcessPaymentOutput {
+  paymentId: string;
+  status: 'completed' | 'failed';
+  timestamp: string;
+}
+
+// Worker with typed variables
+client.createWorker<ProcessPaymentInput, ProcessPaymentOutput>({
+  taskType: 'process-payment',
+  taskHandler: async (job) => {
+    const { orderId, amount, currency } = job.variables;
+    // TypeScript ensures type safety
+
+    return job.complete({
+      paymentId: 'PAY-123',
+      status: 'completed',
+      timestamp: new Date().toISOString(),
+    });
+  },
+});
+```
+
+### Variable Immutability
+
+**Pattern**: Treat input variables as immutable
+
+```typescript
+// Good - create new objects
+const output = {
+  ...job.variables,
+  processedAt: new Date().toISOString(),
+  status: 'completed',
+};
+
+return job.complete(output);
+
+// Avoid - mutating input
+job.variables.status = 'completed';  // Don't do this
+```
+
+### Variable Scope
+
+**Guidelines**:
+- Keep variables minimal (only what's needed)
+- Use local variables for temporary data
+- Pass only necessary variables between tasks
+- Consider variable size limits (Zeebe has limits)
+- Use external storage for large data
+
+---
+
+## Error Handling
+
+### BPMN Errors vs Technical Errors
+
+**Pattern**: Distinguish business errors from technical failures
+
+```typescript
+async function handleTask(job) {
+  try {
+    const result = await businessOperation();
+
+    // Business validation
+    if (result.validationFailed) {
+      // BPMN Error - can be caught in process
+      return job.error('VALIDATION_ERROR', result.message, {
+        errorDetails: result.details
+      });
+    }
+
+    return job.complete({ result });
+
+  } catch (error) {
+    // Technical error - creates incident
+    console.error('Technical error:', error);
+    throw error;  // Zeebe creates incident
+  }
+}
+```
+
+**When to use BPMN errors** (`job.error()`):
+- Business rule violations
+- Validation failures
+- Expected error conditions
+- Errors that should be handled in BPMN
+
+**When to throw exceptions**:
+- Database connection failures
+- Network timeouts
+- Unexpected errors
+- System failures
+
+### Error Codes
+
+**Convention**: Use UPPER_SNAKE_CASE for error codes
+
+```typescript
+// Standard error codes
+'VALIDATION_FAILED'
+'PAYMENT_DECLINED'
+'INSUFFICIENT_FUNDS'
+'EXTERNAL_API_ERROR'
+'RESOURCE_NOT_FOUND'
+```
+
+### Logging with Context
+
+**Pattern**: Include job context in error logs
+
+```typescript
+async function handleTask(job) {
+  const logger = new Logger('WorkerName');
+
+  try {
+    logger.info('Processing job', {
+      jobKey: job.key,
+      processInstanceKey: job.processInstanceKey,
+      taskType: job.type,
+    });
+
+    // Business logic
+
+  } catch (error) {
+    logger.error('Job processing failed', {
+      jobKey: job.key,
+      error: error.message,
+      stack: error.stack,
+    });
+    throw error;
+  }
+}
+```
+
+---
+
+## Best Practices
+
+### Stateless Workers
+
+**Principle**: Workers should not maintain state between jobs
+
+```typescript
+// Good - stateless
+async function handleOrder(job) {
+  const order = await orderService.fetch(job.variables.orderId);
+  const result = await orderService.process(order);
+  return job.complete({ result });
+}
+
+// Avoid - stateful
+let cache = {};  // Don't maintain state across jobs
+async function handleOrder(job) {
+  cache[job.key] = job.variables;  // Bad practice
+}
+```
+
+### Business Logic Separation
+
+**Pattern**: Separate business logic from worker handlers
+
+```typescript
+// Good - service layer
+// services/payment.service.ts
+export class PaymentService {
+  async processPayment(amount: number, currency: string) {
+    // Business logic here
+  }
+}
+
+// workers/process-payment.worker.ts
+const paymentService = new PaymentService();
+
+async function handlePayment(job) {
+  const result = await paymentService.processPayment(
+    job.variables.amount,
+    job.variables.currency
+  );
+  return job.complete({ result });
+}
+
+// Avoid - logic in worker
+async function handlePayment(job) {
+  // Don't put all business logic here
+  const result = /* complex logic */;
+  return job.complete({ result });
+}
+```
+
+### Idempotency
+
+**Principle**: Workers should be idempotent (safe to retry)
+
+```typescript
+async function handlePayment(job) {
+  const { orderId, amount } = job.variables;
+
+  // Check if already processed
+  const existing = await paymentRepo.findByOrderId(orderId);
+  if (existing) {
+    return job.complete({
+      paymentId: existing.id,
+      alreadyProcessed: true
+    });
+  }
+
+  // Process payment
+  const payment = await processNewPayment(orderId, amount);
+  return job.complete({ paymentId: payment.id });
+}
+```
+
+### Correlation Keys
+
+**Pattern**: Use correlation keys for message events
+
+```typescript
+// Starting process with correlation key
+await client.createProcessInstance({
+  bpmnProcessId: 'order-process',
+  variables: {
+    orderId: 'ORD-12345',
+  },
+});
+
+// Publishing message with correlation key
+await client.publishMessage({
+  name: 'payment-received',
+  correlationKey: 'ORD-12345',
+  variables: {
+    paymentId: 'PAY-67890',
+    amount: 100.00,
+  },
+});
+```
+
+**Guidelines**:
+- Use business keys as correlation keys
+- Ensure correlation keys are unique
+- Document correlation key format
+- Handle missing correlation gracefully
+
+---
+
+## Performance Considerations
+
+### Variable Fetching
+
+**Optimization**: Fetch only needed variables
+
+```typescript
+// Good - fetch specific variables
+client.createWorker({
+  taskType: 'process-order',
+  fetchVariable: ['orderId', 'customerId', 'amount'],
+  taskHandler: handleOrder,
+});
+
+// Avoid - fetching all variables
+client.createWorker({
+  taskType: 'process-order',
+  // No fetchVariable specified - fetches everything
+  taskHandler: handleOrder,
+});
+```
+
+### Batch Processing
+
+**Pattern**: Configure appropriate batch sizes
+
+```typescript
+// For high-throughput scenarios
+client.createWorker({
+  taskType: 'bulk-notification',
+  maxJobsToActivate: 10,  // Process 10 at once
+  taskHandler: handleBulkNotifications,
+});
+
+// For resource-intensive tasks
+client.createWorker({
+  taskType: 'generate-report',
+  maxJobsToActivate: 1,   // One at a time
+  timeout: 60000,         // Longer timeout
+  taskHandler: handleReportGeneration,
+});
+```
+
+### Timeout Configuration
+
+**Guidelines**:
+- Set realistic timeouts based on task complexity
+- Short tasks: 10-30 seconds
+- Medium tasks: 30-60 seconds
+- Long tasks: 1-5 minutes
+- Monitor timeout incidents
+
+---
+
+## Common Patterns
+
+### Request-Response Pattern
+
+```typescript
+// Start process and wait for result
+const result = await client.createProcessInstanceWithResult({
+  bpmnProcessId: 'calculate-price',
+  variables: { items: [...] },
+  requestTimeout: 10000,
+});
+
+console.log('Calculated price:', result.variables.totalPrice);
+```
+
+### Publish-Subscribe Pattern
+
+```typescript
+// Publish message to all waiting processes
+await client.publishMessage({
+  name: 'inventory-updated',
+  variables: { productId: '123', quantity: 50 },
+  timeToLive: 60000,  // Message expires after 1 minute
+});
+```
+
+### Saga Pattern
+
+```typescript
+// Compensating transaction pattern
+async function handleBooking(job) {
+  try {
+    await flightService.book(job.variables.flightId);
+    await hotelService.book(job.variables.hotelId);
+    return job.complete({ bookingConfirmed: true });
+  } catch (error) {
+    // Trigger compensation
+    return job.error('BOOKING_FAILED', 'Booking could not be completed');
+  }
+}
+```
+
+---
+
+## Testing Patterns
+
+### Unit Testing Workers
+
+```typescript
+// Mock Zeebe job
+const mockJob = {
+  key: '123',
+  type: 'process-payment',
+  variables: { amount: 100, currency: 'USD' },
+  complete: jest.fn(),
+  error: jest.fn(),
+};
+
+// Test worker handler
+await handlePayment(mockJob);
+
+expect(mockJob.complete).toHaveBeenCalledWith({
+  paymentId: expect.any(String),
+  status: 'completed',
+});
+```
+
+### Integration Testing
+
+```typescript
+// Deploy workflow
+await client.deployProcess('./diagram/test-process.bpmn');
+
+// Start instance
+const result = await client.createProcessInstanceWithResult({
+  bpmnProcessId: 'test-process',
+  variables: { testData: 'value' },
+});
+
+// Assert outcome
+expect(result.variables.processCompleted).toBe(true);
+```
+
+---
+
+This document defines the standards for working with Camunda 8 and Zeebe. All workers and workflows must follow these patterns for consistency and maintainability.

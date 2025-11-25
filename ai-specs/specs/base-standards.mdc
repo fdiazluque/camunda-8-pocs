@@ -1,0 +1,98 @@
+---
+description: Core development principles for Camunda 8 POC project. This document contains all development rules and guidelines applicable to all AI agents (Claude, Cursor, Codex, Gemini, etc.).
+alwaysApply: true
+---
+
+## 1. Core Principles
+
+- **Small tasks, one at a time**: Always work in baby steps, one at a time. Never go forward more than one step.
+- **Test-Driven Development (TDD)**: Start with failing tests for any new functionality, according to the task details.
+- **Type Safety**: All code must be fully typed using TypeScript strict mode.
+- **Clear Naming**: Use clear, descriptive names for all variables and functions.
+- **Incremental Changes**: Prefer incremental, focused changes over large, complex modifications.
+- **Question Assumptions**: Always question assumptions and inferences.
+- **Pattern Detection**: Detect and highlight repeated code patterns.
+
+## 2. Language Standards
+
+- **English Only**: All technical artifacts must always use English, including:
+  - Code (variables, functions, classes, comments, error messages, log messages)
+  - Documentation (README, guides, API docs)
+  - Test names and descriptions
+  - Data schemas and variable names
+  - Configuration files and scripts
+  - Git commit messages
+  - BPMN diagrams (task names, event names, gateway labels)
+  - Process variables
+
+## 3. Test Coverage Requirements
+
+- **Minimum Coverage**: 90% for branches, functions, lines, and statements
+- **Test Framework**: Jest with TypeScript support
+- **Test Organization**: AAA pattern (Arrange-Act-Assert)
+- **Test Types**:
+  - Unit tests for services and workers
+  - Integration tests for end-to-end workflows
+  - Mocking external dependencies appropriately
+
+## 4. Specific Standards
+
+For detailed standards and guidelines specific to different areas of the project, refer to:
+
+- [Camunda Standards](./camunda-standards.mdc) - Zeebe client patterns, worker registration, process variables, error handling
+- [BPMN Modeling Standards](./bpmn-modeling-standards.mdc) - BPMN diagram design, naming conventions, task configuration
+- [Worker Standards](./worker-standards.mdc) - Worker implementation patterns, business logic separation, testing
+- [Testing Standards](./testing-standards.mdc) - Unit testing, integration testing, mocking strategies
+- [Documentation Standards](./documentation-standards.mdc) - Technical documentation structure, maintenance guidelines
+
+## 5. Workflow Methodology
+
+This project follows a **Plan → Implement** workflow:
+
+1. **Planning Phase**: Use `/plan-lab LAB-XXX` command to create detailed implementation plan
+2. **Design Phase**: Use `/design-bpmn LAB-XXX` command to create BPMN diagram
+3. **Implementation Phase**: Use `/implement-workers LAB-XXX` command to implement workers with TDD
+4. **Testing Phase**: Use `/test-workflow LAB-XXX` command to create comprehensive tests
+5. **Deployment Phase**: Use `/deploy-workflow LAB-XXX` command to deploy to local Camunda 8
+6. **Documentation Phase**: Use `/document-lab LAB-XXX` command to complete documentation
+
+## 6. Code Quality Standards
+
+- **TypeScript Strict Mode**: Always enabled
+- **No `any` types**: Use specific types or `unknown`
+- **ESLint**: Code must pass linting
+- **Formatting**: Consistent formatting across all files
+- **Comments**: Only where business logic is not self-evident
+- **Error Handling**: Always handle errors gracefully with descriptive messages
+
+## 7. Project Structure Principles
+
+- **Workspace Organization**: Monorepo with npm workspaces
+- **Shared Code**: Common utilities in `shared/` package
+- **Lab Independence**: Each lab is self-contained
+- **Consistent Structure**: All labs follow the same directory structure
+
+## 8. Development Environment
+
+- **Node.js**: Version 20+ required
+- **TypeScript**: Version 5.0+
+- **Docker**: Required for Camunda 8 infrastructure
+- **Camunda Desktop Modeler**: Required for BPMN diagram design
+
+## 9. Git Workflow
+
+- **Branch Naming**: `lab/LAB-XXX-description` for lab implementations
+- **Commit Messages**: Clear, descriptive, in English
+- **Commits**: Frequent, small commits with focused changes
+- **No Secrets**: Never commit .env files or credentials
+
+## 10. Learning Philosophy
+
+- **Incremental Learning**: Start with simple concepts, progress to advanced
+- **Hands-on Practice**: Every lab includes practical implementation
+- **Safe Environment**: Learn from errors without production impact
+- **Documentation**: Every lab thoroughly documented for future reference
+
+---
+
+This document serves as the single source of truth for all development standards in the Camunda 8 POC project.

@@ -1,0 +1,690 @@
+---
+description: Testing standards for Camunda 8 workflows including unit testing, integration testing, mocking strategies, coverage requirements, and CI/CD practices.
+alwaysApply: true
+---
+
+# Testing Standards for Camunda 8 Workflows
+
+## Overview
+
+All Camunda 8 code must achieve **90%+ test coverage** across:
+- Branches
+- Functions
+- Lines
+- Statements
+
+## Test Types
+
+### 1. Unit Tests
+**Purpose**: Test individual components in isolation
+**Target**: Services, workers, utilities
+**Dependencies**: Mocked
+
+### 2. Integration Tests
+**Purpose**: Test end-to-end workflow execution
+**Target**: Complete BPMN processes
+**Dependencies**: Real Zeebe instance
+
+### 3. Contract Tests
+**Purpose**: Verify worker contracts
+**Target**: Input/output variable schemas
+**Dependencies**: Schema validation
+
+---
+
+## Unit Testing
+
+### Service Layer Testing
+
+```typescript
+// service.test.ts
+import { PaymentService } from './payment.service';
+import { PaymentGateway } from '../gateways/payment.gateway';
+
+describe('PaymentService', () => {
+  let service: PaymentService;
+  let mockGateway: jest.Mocked<PaymentGateway>;
+
+  beforeEach(() => {
+    // Clear mocks
+    jest.clearAllMocks();
+
+    // Create mock
+    mockGateway = {
+      charge: jest.fn(),
+      refund: jest.fn(),
+    } as any;
+
+    // Inject mock
+    service = new PaymentService(mockGateway);
+  });
+
+  describe('processPayment', () => {
+    it('should process valid payment successfully', async () => {
+      // Arrange
+      const amount = 100;
+      const currency = 'USD';
+      const expectedResult = {
+        id: 'PAY-123',
+        reference: 'REF-456',
+      };
+
+      mockGateway.charge.mockResolvedValue(expectedResult);
+
+      // Act
+      const result = await service.processPayment(amount, currency);
+
+      // Assert
+      expect(result).toEqual(expectedResult);
+      expect(mockGateway.charge).toHaveBeenCalledWith(amount, currency);
+      expect(mockGateway.charge).toHaveBeenCalledTimes(1);
+    });
+
+    it('should throw ValidationError for negative amount', async () => {
+      // Act & Assert
+      await expect(
+        service.processPayment(-50, 'USD')
+      ).rejects.toThrow('Amount must be positive');
+
+      expect(mockGateway.charge).not.toHaveBeenCalled();
+    });
+
+    it('should throw ValidationError for invalid currency', async () => {
+      // Act & Assert
+      await expect(
+        service.processPayment(100, 'INVALID')
+      ).rejects.toThrow('Invalid currency code');
+    });
+  });
+});
+```
+
+### Worker Testing
+
+```typescript
+// worker.test.ts
+import { handleProcessPayment } from './process-payment.worker';
+import { PaymentService } from '../services/payment.service';
+
+// Mock the service
+jest.mock('../services/payment.service');
+
+describe('ProcessPaymentWorker', () => {
+  let mockJob: any;
+  let mockService: jest.Mocked<PaymentService>;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+
+    // Create mock job
+    mockJob = {
+      key: '123',
+      type: 'process-payment',
+      processInstanceKey: '456',
+      variables: {
+        amount: 100,
+        currency: 'USD',
+        orderId: 'ORD-123',
+      },
+      complete: jest.fn(),
+      error: jest.fn(),
+      fail: jest.fn(),
+    };
+
+    // Get mocked service
+    mockService = new PaymentService() as jest.Mocked<PaymentService>;
+  });
+
+  it('should complete job successfully', async () => {
+    // Arrange
+    const paymentResult = {
+      id: 'PAY-123',
+      reference: 'REF-456',
+    };
+
+    mockService.processPayment.mockResolvedValue(paymentResult);
+
+    // Act
+    await handleProcessPayment(mockJob);
+
+    // Assert
+    expect(mockService.processPayment).toHaveBeenCalledWith(100, 'USD');
+    expect(mockJob.complete).toHaveBeenCalledWith({
+      paymentId: 'PAY-123',
+      transactionRef: 'REF-456',
+      processedAt: expect.any(String),
+    });
+    expect(mockJob.error).not.toHaveBeenCalled();
+  });
+
+  it('should call job.error for validation failure', async () => {
+    // Arrange
+    mockService.processPayment.mockRejectedValue(
+      new ValidationError('Amount must be positive')
+    );
+
+    // Act
+    await handleProcessPayment(mockJob);
+
+    // Assert
+    expect(mockJob.error).toHaveBeenCalledWith(
+      'VALIDATION_ERROR',
+      'Amount must be positive',
+      expect.any(Object)
+    );
+    expect(mockJob.complete).not.toHaveBeenCalled();
+  });
+
+  it('should throw error for technical failures', async () => {
+    // Arrange
+    const networkError = new Error('Network timeout');
+    mockService.processPayment.mockRejectedValue(networkError);
+
+    // Act & Assert
+    await expect(handleProcessPayment(mockJob)).rejects.toThrow('Network timeout');
+    expect(mockJob.complete).not.toHaveBeenCalled();
+    expect(mockJob.error).not.toHaveBeenCalled();
+  });
+});
+```
+
+---
+
+## Integration Testing
+
+### Full Workflow Test
+
+```typescript
+// workflow.integration.test.ts
+import { ZBClient } from 'zeebe-node';
+import { CamundaClient } from '../../../shared/src/lib/camunda-client';
+import { registerAllWorkers } from '../../src/workers';
+import path from 'path';
+
+describe('Payment Workflow - Integration', () => {
+  let camundaClient: CamundaClient;
+  let client: ZBClient;
+
+  beforeAll(async () => {
+    // Initialize client
+    camundaClient = new CamundaClient({
+      gatewayAddress: process.env.ZEEBE_ADDRESS || 'localhost:26500',
+      useTls: false,
+    });
+    client = camundaClient.getClient();
+
+    // Deploy workflow
+    const bpmnPath = path.join(__dirname, '../../diagram/payment-process.bpmn');
+    await camundaClient.deployWorkflow(bpmnPath);
+
+    // Register all workers
+    registerAllWorkers(client);
+
+    // Wait for workers to be ready
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  });
+
+  afterAll(async () => {
+    await camundaClient.close();
+  });
+
+  describe('Happy Path', () => {
+    it('should complete workflow successfully with valid payment', async () => {
+      // Act
+      const result = await client.createProcessInstanceWithResult({
+        bpmnProcessId: 'payment-process',
+        variables: {
+          amount: 100,
+          currency: 'USD',
+          orderId: 'ORD-123',
+        },
+        requestTimeout: 10000,
+      });
+
+      // Assert
+      expect(result.variables.paymentId).toBeDefined();
+      expect(result.variables.status).toBe('completed');
+      expect(result.variables.transactionRef).toBeDefined();
+    }, 15000);
+  });
+
+  describe('Error Paths', () => {
+    it('should handle validation error', async () => {
+      // Act
+      const result = await client.createProcessInstanceWithResult({
+        bpmnProcessId: 'payment-process',
+        variables: {
+          amount: -50,  // Invalid amount
+          currency: 'USD',
+        },
+        requestTimeout: 10000,
+      });
+
+      // Assert
+      expect(result.variables.errorCode).toBe('VALIDATION_ERROR');
+      expect(result.variables.errorHandled).toBe(true);
+    }, 15000);
+
+    it('should handle payment declined', async () => {
+      // Act - using special amount that triggers decline
+      const result = await client.createProcessInstanceWithResult({
+        bpmnProcessId: 'payment-process',
+        variables: {
+          amount: 9999,  // Triggers decline in test
+          currency: 'USD',
+        },
+        requestTimeout: 10000,
+      });
+
+      // Assert
+      expect(result.variables.paymentDeclined).toBe(true);
+      expect(result.variables.retryAttempted).toBe(true);
+    }, 15000);
+  });
+
+  describe('Boundary Events', () => {
+    it('should trigger timeout boundary event', async () => {
+      // This test would require a workflow with timer boundary event
+      // and a worker that delays intentionally
+    });
+  });
+});
+```
+
+### Deployment Testing
+
+```typescript
+describe('BPMN Deployment', () => {
+  let client: ZBClient;
+
+  beforeAll(() => {
+    client = new ZBClient({ gatewayAddress: 'localhost:26500' });
+  });
+
+  afterAll(async () => {
+    await client.close();
+  });
+
+  it('should deploy valid BPMN diagram', async () => {
+    const result = await client.deployProcess(
+      './diagram/test-process.bpmn'
+    );
+
+    expect(result.workflows).toHaveLength(1);
+    expect(result.workflows[0].bpmnProcessId).toBe('test-process');
+  });
+
+  it('should reject invalid BPMN diagram', async () => {
+    await expect(
+      client.deployProcess('./diagram/invalid.bpmn')
+    ).rejects.toThrow();
+  });
+});
+```
+
+---
+
+## Test Data Management
+
+### Fixtures
+
+```typescript
+// test/fixtures/orders.ts
+export const validOrder = {
+  orderId: 'ORD-123',
+  amount: 100,
+  currency: 'USD',
+  customerId: 'CUST-456',
+  items: [
+    { id: 'ITEM-1', quantity: 2, price: 50 },
+  ],
+};
+
+export const largeOrder = {
+  orderId: 'ORD-789',
+  amount: 5000,
+  currency: 'USD',
+  customerId: 'CUST-999',
+  items: [
+    { id: 'ITEM-2', quantity: 10, price: 500 },
+  ],
+};
+
+export const invalidOrder = {
+  orderId: 'ORD-INVALID',
+  amount: -100,  // Invalid
+  currency: 'XXX',  // Invalid
+};
+```
+
+### Factories
+
+```typescript
+// test/factories/order.factory.ts
+export class OrderFactory {
+  static create(overrides?: Partial<Order>): Order {
+    return {
+      orderId: `ORD-${Date.now()}`,
+      amount: 100,
+      currency: 'USD',
+      customerId: 'CUST-DEFAULT',
+      items: [],
+      createdAt: new Date().toISOString(),
+      ...overrides,
+    };
+  }
+
+  static createMany(count: number, overrides?: Partial<Order>): Order[] {
+    return Array.from({ length: count }, () => this.create(overrides));
+  }
+
+  static createLarge(): Order {
+    return this.create({
+      amount: 5000,
+      items: this.createManyItems(10),
+    });
+  }
+
+  private static createManyItems(count: number) {
+    return Array.from({ length: count }, (_, i) => ({
+      id: `ITEM-${i}`,
+      quantity: 1,
+      price: 100,
+    }));
+  }
+}
+
+// Usage in tests
+const order = OrderFactory.create({ amount: 200 });
+const orders = OrderFactory.createMany(5);
+```
+
+---
+
+## Mocking Strategies
+
+### Zeebe Client Mock
+
+```typescript
+// test/mocks/zeebe-client.mock.ts
+export const createMockZeebeClient = () => ({
+  deployProcess: jest.fn().mockResolvedValue({
+    workflows: [{ bpmnProcessId: 'test', version: 1 }],
+  }),
+
+  createProcessInstance: jest.fn().mockResolvedValue({
+    processInstanceKey: '123',
+    bpmnProcessId: 'test',
+  }),
+
+  createProcessInstanceWithResult: jest.fn().mockResolvedValue({
+    processInstanceKey: '123',
+    variables: {},
+  }),
+
+  publishMessage: jest.fn().mockResolvedValue({}),
+
+  createWorker: jest.fn(),
+
+  close: jest.fn().mockResolvedValue(undefined),
+});
+```
+
+### External API Mock
+
+```typescript
+// test/mocks/payment-gateway.mock.ts
+export const createMockPaymentGateway = () => ({
+  charge: jest.fn().mockImplementation((amount: number, currency: string) => {
+    // Simulate different responses based on amount
+    if (amount < 0) {
+      return Promise.reject(new Error('Invalid amount'));
+    }
+    if (amount > 10000) {
+      return Promise.resolve({ id: 'PAY-LARGE', status: 'pending' });
+    }
+    return Promise.resolve({
+      id: `PAY-${Date.now()}`,
+      reference: `REF-${Date.now()}`,
+      status: 'completed',
+    });
+  }),
+
+  refund: jest.fn().mockResolvedValue({
+    refundId: `REFUND-${Date.now()}`,
+    status: 'completed',
+  }),
+});
+```
+
+### Time Mocking
+
+```typescript
+describe('Time-sensitive tests', () => {
+  beforeAll(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2024-01-01'));
+  });
+
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
+  it('should use fixed time', () => {
+    const now = new Date();
+    expect(now.toISOString()).toBe('2024-01-01T00:00:00.000Z');
+  });
+});
+```
+
+---
+
+## Coverage Requirements
+
+### Configuration
+
+```javascript
+// jest.config.js
+module.exports = {
+  preset: 'ts-jest',
+  testEnvironment: 'node',
+  collectCoverageFrom: [
+    'src/**/*.ts',
+    '!src/**/*.test.ts',
+    '!src/**/index.ts',
+  ],
+  coverageThreshold: {
+    global: {
+      branches: 90,
+      functions: 90,
+      lines: 90,
+      statements: 90,
+    },
+  },
+  coverageReporters: ['text', 'lcov', 'html'],
+};
+```
+
+### Running Coverage
+
+```bash
+# Run tests with coverage
+npm run test:coverage
+
+# View HTML report
+open coverage/index.html
+```
+
+### Coverage Exceptions
+
+Document why certain code is excluded:
+
+```typescript
+/* istanbul ignore next */
+function unreachableCode() {
+  // This function is never called but required for interface
+}
+```
+
+---
+
+## Test Organization
+
+### File Structure
+
+```
+test/
+├── unit/
+│   ├── services/
+│   │   ├── payment.service.test.ts
+│   │   └── order.service.test.ts
+│   └── workers/
+│       ├── process-payment.worker.test.ts
+│       └── send-notification.worker.test.ts
+├── integration/
+│   ├── payment-workflow.integration.test.ts
+│   └── order-workflow.integration.test.ts
+├── fixtures/
+│   ├── orders.ts
+│   └── payments.ts
+├── factories/
+│   ├── order.factory.ts
+│   └── payment.factory.ts
+└── mocks/
+    ├── zeebe-client.mock.ts
+    └── payment-gateway.mock.ts
+```
+
+### Naming Conventions
+
+**Test files**: `*.test.ts`
+**Test suites**: `describe('ComponentName - methodName', ...)`
+**Test cases**: `it('should [expected behavior] when [condition]', ...)`
+
+```typescript
+describe('PaymentService - processPayment', () => {
+  it('should process payment successfully when amount is valid', () => {});
+  it('should throw ValidationError when amount is negative', () => {});
+  it('should throw ValidationError when currency is invalid', () => {});
+});
+```
+
+---
+
+## CI/CD Integration
+
+### GitHub Actions Example
+
+```yaml
+# .github/workflows/test.yml
+name: Tests
+
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      zeebe:
+        image: camunda/zeebe:8.4
+        ports:
+          - 26500:26500
+
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v3
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Check coverage
+        run: npm run test:coverage
+
+      - name: Upload coverage
+        uses: codecov/codecov-action@v3
+        with:
+          files: ./coverage/lcov.info
+```
+
+---
+
+## Best Practices
+
+### AAA Pattern
+
+Always use **Arrange-Act-Assert**:
+
+```typescript
+it('should do something', async () => {
+  // Arrange - Set up test data and mocks
+  const input = { ... };
+  mockService.method.mockResolvedValue(expected);
+
+  // Act - Execute the function under test
+  const result = await functionUnderTest(input);
+
+  // Assert - Verify the expected behavior
+  expect(result).toEqual(expected);
+  expect(mockService.method).toHaveBeenCalledWith(input);
+});
+```
+
+### Test Independence
+
+Each test must be independent:
+
+```typescript
+beforeEach(() => {
+  jest.clearAllMocks();  // Clear mock call history
+  resetDatabase();       // Reset any shared state
+});
+```
+
+### Descriptive Assertions
+
+Use specific matchers:
+
+```typescript
+// ✅ Good - specific
+expect(result.id).toMatch(/^PAY-\d+$/);
+expect(result.amount).toBeCloseTo(100.5, 2);
+expect(mockFunction).toHaveBeenCalledTimes(1);
+expect(mockFunction).toHaveBeenCalledWith(
+  expect.objectContaining({ amount: 100 })
+);
+
+// ❌ Avoid - generic
+expect(result).toBeTruthy();
+expect(mockFunction).toHaveBeenCalled();
+```
+
+### Error Testing
+
+Test both success and failure paths:
+
+```typescript
+describe('processPayment', () => {
+  describe('success cases', () => {
+    it('should process valid payment', () => {});
+    it('should handle large amounts', () => {});
+  });
+
+  describe('error cases', () => {
+    it('should throw for negative amount', () => {});
+    it('should throw for invalid currency', () => {});
+    it('should handle network errors', () => {});
+  });
+});
+```
+
+---
+
+These testing standards ensure comprehensive test coverage, maintainability, and confidence in Camunda 8 workflow implementations.
